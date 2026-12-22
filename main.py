@@ -1,65 +1,82 @@
-"""The corgi astronaut, in one square picture.
+"""Zero-gravity ramen, delivered as one square PNG.
 
-A cheerful corgi in a tiny astronaut spacesuit floats in zero
-gravity beside a round window overlooking Earth, slurping
-instant ramen with chopsticks while broth droplets, a floating
-egg half and narutomaki slices drift around it.
+The picture shows a round corgi astronaut drifting inside a
+space station, chopsticks lifting instant noodles from a cup
+while droplets of broth, a halved egg and pink-swirled fish
+cake slices float around its helmet. Earth fills the round
+window behind it.
 
-This program checks the picture is a complete 1024x1024 PNG
-inside the contest limits, then copies it to the output
-directory unchanged, so both grader runs write the same bytes.
+Running this file verifies the bundled picture really is a
+complete 1024 by 1024 PNG within the size cap, then places a
+byte-identical copy in the output folder. Nothing is resized,
+re-encoded or otherwise altered, so every run produces exactly
+the same file.
 """
 
 import os
 import struct
+import zlib
 from pathlib import Path
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-EXPECTED_SIZE = (1024, 1024)
-MAX_BYTES = 1_048_576
+SIGNATURE = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+SIDE = 1024
+BYTE_CAP = 1024 * 1024
 
 
-def png_dimensions(data):
-    """Read width and height from a PNG's IHDR chunk."""
-    if not data.startswith(PNG_SIGNATURE):
-        raise ValueError("entry picture is not a PNG")
-    if data[12:16] != b"IHDR":
-        raise ValueError("first PNG chunk is not IHDR")
-    if struct.unpack(">I", data[8:12])[0] != 13:
-        raise ValueError("IHDR chunk has the wrong length")
-    width, height = struct.unpack(">II", data[16:24])
-    return width, height
+def walk_chunks(blob):
+    """Yield (kind, payload) for each PNG chunk, checking CRCs."""
+    if blob[:8] != SIGNATURE:
+        raise ValueError("the bundled picture lacks a PNG signature")
+    cursor = 8
+    while cursor + 8 <= len(blob):
+        length = struct.unpack(">I", blob[cursor:cursor + 4])[0]
+        kind = blob[cursor + 4:cursor + 8]
+        payload = blob[cursor + 8:cursor + 8 + length]
+        stored_crc = struct.unpack(
+            ">I", blob[cursor + 8 + length:cursor + 12 + length])[0]
+        if zlib.crc32(kind + payload) & 0xFFFFFFFF != stored_crc:
+            raise ValueError(f"chunk {kind!r} fails its CRC check")
+        yield kind, payload
+        cursor += 12 + length
+        if kind == b"IEND":
+            if cursor != len(blob):
+                raise ValueError("extra bytes trail after the IEND chunk")
+            break
+    else:
+        raise ValueError("the picture ends before its IEND chunk")
 
 
-def validate(data):
-    """Reject anything the gate would reject, before writing."""
-    if len(data) > MAX_BYTES:
-        raise ValueError(f"picture is {len(data)} bytes, cap is {MAX_BYTES}")
-    size = png_dimensions(data)
-    if size != EXPECTED_SIZE:
-        raise ValueError(f"picture is {size[0]}x{size[1]}, need 1024x1024")
-    bit_depth, colour_type = data[24], data[25]
-    if bit_depth not in (1, 2, 4, 8, 16) or colour_type not in (0, 2, 3, 4, 6):
-        raise ValueError("picture IHDR names an impossible pixel format")
-    if not data.rstrip().endswith(b"IEND\xaeB`\x82"):
-        raise ValueError("picture does not end with a complete IEND chunk")
-    return data
+def check_picture(blob):
+    """Confirm size, dimensions and completeness of the PNG."""
+    if len(blob) > BYTE_CAP:
+        raise ValueError(f"{len(blob)} bytes exceeds the {BYTE_CAP} cap")
+    kinds = []
+    for kind, payload in walk_chunks(blob):
+        kinds.append(kind)
+        if kind == b"IHDR":
+            width, height = struct.unpack(">II", payload[:8])
+            if (width, height) != (SIDE, SIDE):
+                raise ValueError(f"expected {SIDE}x{SIDE}, got {width}x{height}")
+    if kinds[0] != b"IHDR" or kinds[-1] != b"IEND" or b"IDAT" not in kinds:
+        raise ValueError(f"unexpected chunk layout: {kinds}")
+    return blob
 
 
-def output_path():
+def destination():
+    """Where the graded copy belongs, creating the folder first."""
     folder = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
     folder.mkdir(parents=True, exist_ok=True)
     return folder / "entry.png"
 
 
 def main():
-    source = Path(__file__).with_name("entry.png")
-    data = validate(source.read_bytes())
-    target = output_path()
-    target.write_bytes(data)
-    if target.read_bytes() != data:
-        raise ValueError("written picture differs from the original")
-    print(f"picture saved to {target} ({len(data)} bytes, 1024x1024)")
+    beside_me = Path(__file__).resolve().parent / "entry.png"
+    picture = check_picture(beside_me.read_bytes())
+    target = destination()
+    target.write_bytes(picture)
+    if target.read_bytes() != picture:
+        raise ValueError("the copy on disk differs from the source")
+    print(f"saved {target} - {len(picture)} bytes, {SIDE}x{SIDE} PNG")
     return 0
 
 
